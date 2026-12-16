@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#131c2e"/>
+      <stop offset="100%" stop-color="#0b0f17"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="150" fill="none" stroke="url(#accent)" stroke-width="26"/>
+  <circle cx="256" cy="256" r="18" fill="#38bdf8"/>
+  <line x1="256" y1="256" x2="256" y2="158" stroke="#f8fafc" stroke-width="22" stroke-linecap="round"/>
+  <line x1="256" y1="256" x2="332" y2="300" stroke="#38bdf8" stroke-width="22" stroke-linecap="round"/>
+</svg>

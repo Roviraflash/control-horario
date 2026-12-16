@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Control Horario · Técnico</title>
+  <meta name="description" content="Control personal de horarios laborales, turnos nocturnos y ubicaciones." />
+  <meta name="theme-color" content="#0b0f17" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Fichaje" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon-192.svg" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Cabecera -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-dot" id="liveIndicator" title="Estado del fichaje"></div>
+        <div>
+          <h1>Control Horario</h1>
+          <p class="subtitle" id="currentDateLabel"></p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button class="icon-btn" id="themeToggleBtn" type="button" aria-label="Cambiar tema" title="Cambiar tema claro/oscuro">
+          <span id="themeIcon">☀️</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Contenido principal -->
+    <main class="main-content">
+      <!-- ==================== VISTA 1: FICHAR ==================== -->
+      <section class="view active" id="view-clock" aria-label="Fichar">
+        <!-- Tarjeta de fichaje en vivo -->
+        <article class="card live-card" id="liveCard">
+          <div class="card-header-row">
+            <div>
+              <span class="eyebrow" id="liveStatusEyebrow">FICHAJE EN VIVO</span>
+              <h2 class="live-clock" id="liveClockDisplay">00:00:00</h2>
+            </div>
+            <span class="badge" id="liveStateBadge">Sin turno activo</span>
+          </div>
+
+          <p class="live-meta hidden" id="liveStartMeta"></p>
+
+          <!-- Ubicación rápida para fichaje en vivo -->
+          <div class="field-group">
+            <label class="field-label" for="liveLocationInput">Ubicación <span class="optional">(opcional)</span></label>
+            <div class="chips-row" id="liveLocationChips" role="group" aria-label="Ubicaciones guardadas"></div>
+            <div class="input-with-btn">
+              <input
+                type="text"
+                id="liveLocationInput"
+                placeholder="O escribe una ubicación manual..."
+                autocomplete="off"
+              />
+              <button type="button" class="btn-ghost-sm hidden" id="liveSaveLocBtn" title="Guardar en mi lista de ubicaciones">
+                + Guardar
+              </button>
+            </div>
+          </div>
+
+          <!-- Tipo de tarea opcional -->
+          <div class="field-group">
+            <label class="field-label">Tipo de tarea <span class="optional">(opcional)</span></label>
+            <div class="chips-row" id="liveTagChips" role="group" aria-label="Tipo de tarea"></div>
+          </div>
+
+          <!-- Notas rápidas -->
+          <div class="field-group">
+            <label class="field-label" for="liveNotesInput">Notas <span class="optional">(bolo, cliente, dieta...)</span></label>
+            <input
+              type="text"
+              id="liveNotesInput"
+              placeholder="Ej: Concierto plaza mayor, dieta incluida..."
+              autocomplete="off"
+            />
+          </div>
+
+          <!-- Ajuste rápido hora de inicio (solo visible con turno activo) -->
+          <div class="field-group hidden" id="liveEditStartRow">
+            <label class="field-label" for="liveStartAdjustInput">¿Empezaste antes? Ajusta la hora de entrada</label>
+            <input type="datetime-local" id="liveStartAdjustInput" />
+          </div>
+
+          <div class="live-actions">
+            <button type="button" class="btn btn-primary btn-lg" id="startShiftBtn">
+              ▶ Fichar entrada
+            </button>
+            <button type="button" class="btn btn-danger btn-lg hidden" id="stopShiftBtn">
+              ■ Fichar salida
+            </button>
+            <button type="button" class="btn btn-ghost hidden" id="cancelShiftBtn">
+              Descartar turno
+            </button>
+          </div>
+        </article>
+
+        <!-- Tarjeta de registro manual -->
+        <article class="card">
+          <div class="card-header-row">
+            <div>
+              <span class="eyebrow">REGISTRO MANUAL</span>
+              <h3>Añadir turno por horas</h3>
+            </div>
+            <span class="badge badge-info" id="manualDurationPreview">0h 00m</span>
+          </div>
+
+          <form id="manualForm" novalidate>
+            <div class="grid-2">
+              <div class="field-group">
+                <label class="field-label" for="manualStartDate">Fecha entrada</label>
+                <input type="date" id="manualStartDate" required />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="manualStartTime">Hora entrada</label>
+                <input type="time" id="manualStartTime" required />
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="field-group">
+                <label class="field-label" for="manualEndDate">Fecha salida</label>
+                <input type="date" id="manualEndDate" required />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="manualEndTime">Hora salida</label>
+                <input type="time" id="manualEndTime" required />
+              </div>
+            </div>
+
+            <div class="shift-preview-bar" id="manualPreviewBar">
+              <span id="manualPreviewText">Selecciona entrada y salida</span>
+            </div>
+
+            <div class="field-group">
+              <label class="field-label" for="manualLocationInput">Ubicación <span class="optional">(opcional)</span></label>
+              <div class="chips-row" id="manualLocationChips"></div>
+              <div class="input-with-btn">
+                <input
+                  type="text"
+                  id="manualLocationInput"
+                  placeholder="Elige arriba o escribe una manual..."
+                  autocomplete="off"
+                />
+                <button type="button" class="btn-ghost-sm hidden" id="manualSaveLocBtn">
+                  + Guardar
+                </button>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label class="field-label">Tipo de tarea <span class="optional">(opcional)</span></label>
+              <div class="chips-row" id="manualTagChips"></div>
+            </div>
+
+            <div class="field-group">
+              <label class="field-label" for="manualNotesInput">Notas <span class="optional">(opcional)</span></label>
+              <input
+                type="text"
+                id="manualNotesInput"
+                placeholder="Ej: Montaje PA, desmontaje madrugada..."
+                autocomplete="off"
+              />
+            </div>
+
+            <button type="submit" class="btn btn-accent btn-full">
+              + Guardar turno
+            </button>
+          </form>
+        </article>
+
+        <!-- Últimos turnos recientes -->
+        <section class="recent-section">
+          <div class="section-title-row">
+            <h3>Últimos registros</h3>
+            <button type="button" class="link-btn" id="goToHistoryBtn">Ver todo →</button>
+          </div>
+          <div id="recentEntriesList" class="entries-list"></div>
+        </section>
+      </section>
+
+      <!-- ==================== VISTA 2: HISTORIAL ==================== -->
+      <section class="view" id="view-history" aria-label="Historial">
+        <!-- Navegación mensual -->
+        <div class="month-nav card">
+          <button type="button" class="icon-btn" id="prevMonthBtn" aria-label="Mes anterior">◀</button>
+          <div class="month-nav-center">
+            <h2 id="historyMonthLabel">Mes</h2>
+            <button type="button" class="link-btn-sm" id="currentMonthBtn">Ir a mes actual</button>
+          </div>
+          <button type="button" class="icon-btn" id="nextMonthBtn" aria-label="Mes siguiente">▶</button>
+        </div>
+
+        <!-- Resumen numérico -->
+        <div class="stats-grid">
+          <div class="stat-card">
+            <span class="stat-label">Total mes</span>
+            <strong class="stat-value" id="statTotalHours">0h 00m</strong>
+            <span class="stat-sub" id="statTotalDecimal">0,00 h</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Nocturnas (22–06h)</span>
+            <strong class="stat-value stat-night" id="statNightHours">0h 00m</strong>
+            <span class="stat-sub" id="statNightSub">Automático</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Turnos / Días</span>
+            <strong class="stat-value" id="statShiftsCount">0</strong>
+            <span class="stat-sub" id="statDaysCount">0 días</span>
+          </div>
+        </div>
+
+        <!-- Filtros -->
+        <div class="card filters-card">
+          <div class="grid-2">
+            <div class="field-group compact">
+              <label class="field-label" for="filterLocationSelect">Filtrar ubicación</label>
+              <select id="filterLocationSelect">
+                <option value="">Todas las ubicaciones</option>
+              </select>
+            </div>
+            <div class="field-group compact">
+              <label class="field-label" for="filterSearchInput">Buscar nota / tarea</label>
+              <input type="search" id="filterSearchInput" placeholder="Buscar..." />
+            </div>
+          </div>
+          <div class="export-inline">
+            <button type="button" class="btn btn-secondary btn-sm" id="exportMonthCsvBtn">
+              ⬇ Exportar mes (Excel/CSV)
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" id="copyMonthSummaryBtn">
+              📋 Copiar resumen
+            </button>
+          </div>
+        </div>
+
+        <!-- Listado agrupado por día -->
+        <div id="historyEntriesList" class="entries-grouped"></div>
+      </section>
+
+      <!-- ==================== VISTA 3: UBICACIONES Y AJUSTES ==================== -->
+      <section class="view" id="view-settings" aria-label="Ubicaciones y ajustes">
+        <!-- Gestión de ubicaciones predefinidas -->
+        <article class="card">
+          <span class="eyebrow">UBICACIONES GUARDADAS</span>
+          <h3>Tus sitios frecuentes</h3>
+          <p class="helper-text">
+            Añade salas, almacenes, teatros o recintos habituales para seleccionarlos con un toque al fichar.
+          </p>
+
+          <form id="addLocationForm" class="input-with-btn">
+            <input
+              type="text"
+              id="newLocationInput"
+              placeholder="Ej: Almacén, Sala Apolo, Teatro Principal..."
+              autocomplete="off"
+              required
+            />
+            <button type="submit" class="btn btn-accent btn-sm">Añadir</button>
+          </form>
+
+          <ul id="locationsManageList" class="manage-list"></ul>
+        </article>
+
+        <!-- Copias de seguridad y exportación -->
+        <article class="card">
+          <span class="eyebrow">DATOS LOCALES</span>
+          <h3>Exportación y copia de seguridad</h3>
+          <p class="helper-text">
+            Tus datos se guardan solo en este dispositivo. Haz una copia de seguridad de vez en cuando o antes de cambiar de móvil.
+          </p>
+
+          <div class="stack-buttons">
+            <button type="button" class="btn btn-secondary btn-full" id="exportAllCsvBtn">
+              📊 Exportar todo el historial (Excel / CSV)
+            </button>
+            <button type="button" class="btn btn-secondary btn-full" id="exportBackupBtn">
+              💾 Descargar copia de seguridad (JSON)
+            </button>
+            <label class="btn btn-ghost btn-full file-btn" for="importBackupInput">
+              📂 Restaurar copia de seguridad (JSON)
+            </label>
+            <input type="file" id="importBackupInput" accept=".json,application/json" class="hidden" />
+          </div>
+        </article>
+
+        <!-- Zona peligrosa -->
+        <article class="card danger-card">
+          <span class="eyebrow">MANTENIMIENTO</span>
+          <h3>Borrar datos locales</h3>
+          <p class="helper-text">
+            Elimina todos los registros de turnos guardados en este navegador. Esta acción no se puede deshacer.
+          </p>
+          <button type="button" class="btn btn-danger-outline btn-full" id="clearAllDataBtn">
+            🗑 Borrar todos los turnos
+          </button>
+        </article>
+      </section>
+    </main>
+
+    <!-- Barra de navegación inferior -->
+    <nav class="bottom-nav" aria-label="Navegación principal">
+      <button type="button" class="nav-btn active" data-view="clock">
+        <span class="nav-icon">⏱</span>
+        <span class="nav-label">Fichar</span>
+      </button>
+      <button type="button" class="nav-btn" data-view="history">
+        <span class="nav-icon">📅</span>
+        <span class="nav-label">Historial</span>
+      </button>
+      <button type="button" class="nav-btn" data-view="settings">
+        <span class="nav-icon">📍</span>
+        <span class="nav-label">Sitios y Datos</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Modal de edición de turno -->
+  <div class="modal-backdrop hidden" id="editModal" role="dialog" aria-modal="true" aria-labelledby="editModalTitle">
+    <div class="modal-card">
+      <div class="card-header-row">
+        <h3 id="editModalTitle">Editar turno</h3>
+        <button type="button" class="icon-btn" id="closeEditModalBtn" aria-label="Cerrar">✕</button>
+      </div>
+
+      <form id="editForm" novalidate>
+        <input type="hidden" id="editEntryId" />
+
+        <div class="grid-2">
+          <div class="field-group">
+            <label class="field-label" for="editStartDate">Fecha entrada</label>
+            <input type="date" id="editStartDate" required />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="editStartTime">Hora entrada</label>
+            <input type="time" id="editStartTime" required />
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="field-group">
+            <label class="field-label" for="editEndDate">Fecha salida</label>
+            <input type="date" id="editEndDate" required />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="editEndTime">Hora salida</label>
+            <input type="time" id="editEndTime" required />
+          </div>
+        </div>
+
+        <div class="shift-preview-bar" id="editPreviewBar">
+          <span id="editPreviewText"></span>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="editLocationInput">Ubicación <span class="optional">(opcional)</span></label>
+          <div class="chips-row" id="editLocationChips"></div>
+          <input type="text" id="editLocationInput" placeholder="Ubicación manual..." autocomplete="off" />
+        </div>
+
+        <div class="field-group">
+          <label class="field-label">Tipo de tarea <span class="optional">(opcional)</span></label>
+          <div class="chips-row" id="editTagChips"></div>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="editNotesInput">Notas</label>
+          <input type="text" id="editNotesInput" placeholder="Notas del turno..." autocomplete="off" />
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn btn-danger-outline" id="deleteFromModalBtn">Eliminar</button>
+          <button type="submit" class="btn btn-accent">Guardar cambios</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Notificación Toast -->
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
