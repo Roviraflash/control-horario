@@ -26,6 +26,10 @@
         </div>
       </div>
       <div class="topbar-actions">
+        <button class="sync-pill" id="topbarSyncBtn" type="button" title="Estado de sincronización">
+          <span class="sync-dot" id="topbarSyncDot"></span>
+          <span id="topbarSyncLabel">Local</span>
+        </button>
         <button class="icon-btn" id="themeToggleBtn" type="button" aria-label="Cambiar tema" title="Cambiar tema claro/oscuro">
           <span id="themeIcon">☀️</span>
         </button>
@@ -246,6 +250,59 @@
 
       <!-- ==================== VISTA 3: UBICACIONES Y AJUSTES ==================== -->
       <section class="view" id="view-settings" aria-label="Ubicaciones y ajustes">
+        <!-- Sincronización con GitHub (repo privado) -->
+        <article class="card sync-card" id="syncCard">
+          <div class="card-header-row">
+            <div>
+              <span class="eyebrow">NUBE PRIVADA · GITHUB</span>
+              <h3>Sincronización entre dispositivos</h3>
+            </div>
+            <span class="badge" id="syncStatusBadge">Solo local</span>
+          </div>
+          <p class="helper-text" id="syncStatusDetail">
+            Conecta un repositorio <strong>privado</strong> de GitHub para sincronizar automáticamente tus turnos y ubicaciones entre el PC y el iPhone. Tu token solo se guarda en este dispositivo.
+          </p>
+
+          <form id="syncConfigForm" novalidate>
+            <div class="grid-2">
+              <div class="field-group">
+                <label class="field-label" for="syncOwnerInput">Usuario de GitHub</label>
+                <input type="text" id="syncOwnerInput" placeholder="Roviraflash" autocomplete="username" required />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="syncRepoInput">Repositorio privado</label>
+                <input type="text" id="syncRepoInput" placeholder="control-horario-datos" autocomplete="off" required />
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label class="field-label" for="syncTokenInput">Token personal de GitHub <span class="optional">(solo se guarda en este dispositivo)</span></label>
+              <input type="password" id="syncTokenInput" placeholder="ghp_... o github_pat_..." autocomplete="off" />
+            </div>
+
+            <div class="sync-actions-row">
+              <button type="submit" class="btn btn-accent btn-sm" id="syncSaveBtn">
+                ☁️ Guardar y sincronizar
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm hidden" id="syncNowBtn">
+                ↻ Sincronizar ahora
+              </button>
+              <button type="button" class="btn btn-ghost btn-sm hidden" id="syncDisconnectBtn">
+                Desconectar
+              </button>
+            </div>
+          </form>
+
+          <details class="sync-help">
+            <summary>¿Cómo configurarlo en otro dispositivo (iPhone / PC)?</summary>
+            <ol>
+              <li>Crea una sola vez un repositorio <strong>Private</strong> en GitHub llamado <code>control-horario-datos</code>.</li>
+              <li>En cada dispositivo, pon el mismo usuario, el mismo nombre de repositorio privado y tu token con permiso <code>repo</code>.</li>
+              <li>Pulsa <strong>Guardar y sincronizar</strong>: a partir de ahí se sincroniza solo al abrir la app y al fichar.</li>
+            </ol>
+          </details>
+        </article>
+
         <!-- Gestión de ubicaciones predefinidas -->
         <article class="card">
           <span class="eyebrow">UBICACIONES GUARDADAS</span>

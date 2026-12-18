@@ -6,8 +6,14 @@
     entries: 'ch_entries_v1',
     locations: 'ch_locations_v1',
     activeShift: 'ch_active_shift_v1',
-    theme: 'ch_theme_v1'
+    theme: 'ch_theme_v1',
+    syncConfig: 'ch_sync_config_v1',
+    syncMeta: 'ch_sync_meta_v1'
   };
+
+  const GITHUB_DATA_FILE = 'datos.json';
+  const DEFAULT_SYNC_OWNER = 'Roviraflash';
+  const DEFAULT_SYNC_REPO = 'control-horario-datos';
 
   const DEFAULT_LOCATIONS = [
     'Almacén',
@@ -28,7 +34,20 @@
   const state = {
     entries: [],
     locations: [],
-    activeShift: null, // { startIso, location, tag, notes }
+    activeShift: null, // { startIso, location, tag, notes, updatedAt }
+    syncConfig: null, // { owner, repo, token, lastSha, lastSyncedAt }
+    syncMeta: {
+      deletedIds: {},
+      locationsUpdatedAt: '',
+      activeShiftClearedAt: '',
+      pendingPush: false
+    },
+    syncStatus: 'local', // 'local' | 'syncing' | 'synced' | 'pending' | 'error'
+    syncErrorMessage: '',
+    syncInFlight: false,
+    syncQueued: false,
+    syncDebounceTimer: null,
+    lastAutoPullMs: 0,
     liveSelectedTag: '',
     manualSelectedTag: '',
     editSelectedTag: '',
@@ -165,6 +184,34 @@
       state.activeShift = null;
     }
 
+    try {
+      const rawSyncCfg = localStorage.getItem(STORAGE_KEYS.syncConfig);
+      state.syncConfig = rawSyncCfg ? JSON.parse(rawSyncCfg) : null;
+    } catch {
+      state.syncConfig = null;
+    }
+
+    try {
+      const rawSyncMeta = localStorage.getItem(STORAGE_KEYS.syncMeta);
+      if (rawSyncMeta) {
+        const parsed = JSON.parse(rawSyncMeta);
+        state.syncMeta = {
+          deletedIds: parsed.deletedIds && typeof parsed.deletedIds === 'object' ? parsed.deletedIds : {},
+          locationsUpdatedAt: parsed.locationsUpdatedAt || '',
+          activeShiftClearedAt: parsed.activeShiftClearedAt || '',
+          pendingPush: Boolean(parsed.pendingPush)
+        };
+      }
+    } catch {
+      state.syncMeta = { deletedIds: {}, locationsUpdatedAt: '', activeShiftClearedAt: '', pendingPush: false };
+    }
+
+    if (isSyncConfigured()) {
+      state.syncStatus = state.syncMeta.pendingPush ? 'pending' : 'synced';
+    } else {
+      state.syncStatus = 'local';
+    }
+
     const savedTheme = localStorage.getItem(STORAGE_KEYS.theme) || 'dark';
     applyTheme(savedTheme);
   }
@@ -174,8 +221,12 @@
     localStorage.setItem(STORAGE_KEYS.entries, JSON.stringify(state.entries));
   }
 
-  function saveLocations() {
+  function saveLocations(markUpdated = false) {
     localStorage.setItem(STORAGE_KEYS.locations, JSON.stringify(state.locations));
+    if (markUpdated) {
+      state.syncMeta.locationsUpdatedAt = new Date().toISOString();
+      saveSyncMeta();
+    }
   }
 
   function saveActiveShift() {
@@ -186,14 +237,36 @@
     }
   }
 
+  function saveSyncConfig() {
+    if (state.syncConfig) {
+      localStorage.setItem(STORAGE_KEYS.syncConfig, JSON.stringify(state.syncConfig));
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.syncConfig);
+    }
+  }
+
+  function saveSyncMeta() {
+    localStorage.setItem(STORAGE_KEYS.syncMeta, JSON.stringify(state.syncMeta));
+  }
+
+  function isSyncConfigured() {
+    return Boolean(
+      state.syncConfig &&
+      state.syncConfig.owner &&
+      state.syncConfig.repo &&
+      state.syncConfig.token
+    );
+  }
+
   function addLocationIfNew(name) {
     const clean = name.trim();
     if (!clean) return false;
     const exists = state.locations.some((loc) => loc.toLowerCase() === clean.toLowerCase());
     if (exists) return false;
     state.locations.push(clean);
-    saveLocations();
+    saveLocations(true);
     renderAllLocationUI();
+    scheduleCloudSync();
     showToast(`Ubicación "${clean}" guardada`);
     return true;
   }
@@ -204,6 +277,9 @@
   const el = {
     currentDateLabel: $('currentDateLabel'),
     liveIndicator: $('liveIndicator'),
+    topbarSyncBtn: $('topbarSyncBtn'),
+    topbarSyncDot: $('topbarSyncDot'),
+    topbarSyncLabel: $('topbarSyncLabel'),
     themeToggleBtn: $('themeToggleBtn'),
     themeIcon: $('themeIcon'),
 
@@ -259,7 +335,17 @@
     copyMonthSummaryBtn: $('copyMonthSummaryBtn'),
     historyEntriesList: $('historyEntriesList'),
 
-    // Ajustes
+    // Ajustes y sincronización
+    syncCard: $('syncCard'),
+    syncStatusBadge: $('syncStatusBadge'),
+    syncStatusDetail: $('syncStatusDetail'),
+    syncConfigForm: $('syncConfigForm'),
+    syncOwnerInput: $('syncOwnerInput'),
+    syncRepoInput: $('syncRepoInput'),
+    syncTokenInput: $('syncTokenInput'),
+    syncSaveBtn: $('syncSaveBtn'),
+    syncNowBtn: $('syncNowBtn'),
+    syncDisconnectBtn: $('syncDisconnectBtn'),
     addLocationForm: $('addLocationForm'),
     newLocationInput: $('newLocationInput'),
     locationsManageList: $('locationsManageList'),
@@ -411,12 +497,15 @@
   }
 
   // ==================== FICHAJE EN VIVO ====================
-  function syncLiveMetadata() {
+  function syncLiveMetadata(debounceMs) {
     if (!state.activeShift) return;
+    const wait = typeof debounceMs === 'number' ? debounceMs : 1500;
     state.activeShift.location = el.liveLocationInput.value.trim();
     state.activeShift.tag = state.liveSelectedTag;
     state.activeShift.notes = el.liveNotesInput.value.trim();
+    state.activeShift.updatedAt = new Date().toISOString();
     saveActiveShift();
+    scheduleCloudSync(wait);
   }
 
   function updateLiveTimerTick() {
@@ -487,14 +576,17 @@
   }
 
   function startLiveShift() {
+    const nowIso = new Date().toISOString();
     state.activeShift = {
-      startIso: new Date().toISOString(),
+      startIso: nowIso,
       location: el.liveLocationInput.value.trim(),
       tag: state.liveSelectedTag,
-      notes: el.liveNotesInput.value.trim()
+      notes: el.liveNotesInput.value.trim(),
+      updatedAt: nowIso
     };
     saveActiveShift();
     renderLiveCard();
+    scheduleCloudSync(250);
     showToast('Entrada fichada');
   }
 
@@ -502,23 +594,27 @@
     if (!state.activeShift) return;
     const startDate = new Date(state.activeShift.startIso);
     const endDate = new Date();
+    const nowIso = endDate.toISOString();
     const durationMinutes = Math.max(1, Math.round((endDate - startDate) / 60000));
 
     const entry = {
       id: generateId(),
       startIso: startDate.toISOString(),
-      endIso: endDate.toISOString(),
+      endIso: nowIso,
       durationMinutes,
-      nightMinutes: calculateNightMinutes(startDate.toISOString(), endDate.toISOString()),
+      nightMinutes: calculateNightMinutes(startDate.toISOString(), nowIso),
       location: el.liveLocationInput.value.trim(),
       tag: state.liveSelectedTag,
-      notes: el.liveNotesInput.value.trim()
+      notes: el.liveNotesInput.value.trim(),
+      updatedAt: nowIso
     };
 
     state.entries.unshift(entry);
     saveEntries();
 
     state.activeShift = null;
+    state.syncMeta.activeShiftClearedAt = nowIso;
+    saveSyncMeta();
     state.liveSelectedTag = '';
     el.liveLocationInput.value = '';
     el.liveNotesInput.value = '';
@@ -527,6 +623,7 @@
     renderLiveCard();
     renderRecentEntries();
     renderFilterLocationOptions();
+    scheduleCloudSync(250);
     showToast(`Turno guardado · ${formatDurationMinutes(durationMinutes)}`);
   }
 
@@ -534,8 +631,11 @@
     if (!state.activeShift) return;
     if (!confirm('¿Descartar el turno activo sin guardarlo?')) return;
     state.activeShift = null;
+    state.syncMeta.activeShiftClearedAt = new Date().toISOString();
+    saveSyncMeta();
     saveActiveShift();
     renderLiveCard();
+    scheduleCloudSync(250);
     showToast('Turno descartado');
   }
 
@@ -632,7 +732,8 @@
       nightMinutes: result.nightMinutes,
       location: el.manualLocationInput.value.trim(),
       tag: state.manualSelectedTag,
-      notes: el.manualNotesInput.value.trim()
+      notes: el.manualNotesInput.value.trim(),
+      updatedAt: new Date().toISOString()
     };
 
     state.entries.unshift(entry);
@@ -644,6 +745,7 @@
     renderManualTags();
     renderRecentEntries();
     renderFilterLocationOptions();
+    scheduleCloudSync(250);
     showToast(`Turno añadido · ${formatDurationMinutes(entry.durationMinutes)}`);
   }
 
@@ -875,7 +977,8 @@
       nightMinutes: result.nightMinutes,
       location: el.editLocationInput.value.trim(),
       tag: state.editSelectedTag,
-      notes: el.editNotesInput.value.trim()
+      notes: el.editNotesInput.value.trim(),
+      updatedAt: new Date().toISOString()
     };
 
     saveEntries();
@@ -883,17 +986,21 @@
     renderRecentEntries();
     renderHistory();
     renderFilterLocationOptions();
+    scheduleCloudSync(250);
     showToast('Turno actualizado');
   }
 
   function deleteEntry(entryId) {
     if (!confirm('¿Seguro que quieres borrar este turno?')) return;
     state.entries = state.entries.filter((e) => e.id !== entryId);
+    state.syncMeta.deletedIds[entryId] = new Date().toISOString();
+    saveSyncMeta();
     saveEntries();
     closeEditModal();
     renderRecentEntries();
     renderHistory();
     renderFilterLocationOptions();
+    scheduleCloudSync(250);
     showToast('Turno borrado');
   }
 
@@ -916,8 +1023,9 @@
       `;
       li.querySelector('button').addEventListener('click', () => {
         state.locations.splice(index, 1);
-        saveLocations();
+        saveLocations(true);
         renderAllLocationUI();
+        scheduleCloudSync(250);
         showToast('Ubicación eliminada de la lista');
       });
       el.locationsManageList.appendChild(li);
@@ -1055,15 +1163,20 @@
         if (!confirm(`Se restaurarán ${data.entries.length} turnos. ¿Reemplazar los datos actuales?`)) {
           return;
         }
-        state.entries = data.entries;
+        const nowIso = new Date().toISOString();
+        state.entries = data.entries.map((entry) => ({
+          ...entry,
+          updatedAt: entry.updatedAt || nowIso
+        }));
         if (Array.isArray(data.locations)) {
           state.locations = data.locations;
         }
         saveEntries();
-        saveLocations();
+        saveLocations(true);
         renderAllLocationUI();
         renderRecentEntries();
         renderHistory();
+        scheduleCloudSync(250);
         showToast(`Restaurados ${state.entries.length} turnos`);
       } catch {
         showToast('El archivo no es una copia válida');
@@ -1074,6 +1187,438 @@
     reader.readAsText(file);
   }
 
+  // ==================== SINCRONIZACIÓN GITHUB (REPO PRIVADO) ====================
+  function utf8ToBase64(str) {
+    const bytes = new TextEncoder().encode(str);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary);
+  }
+
+  function base64ToUtf8(b64) {
+    const clean = String(b64 || '').replace(/\s/g, '');
+    const binary = atob(clean);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder().decode(bytes);
+  }
+
+  function tsOf(iso) {
+    if (!iso) return 0;
+    const t = new Date(iso).getTime();
+    return Number.isFinite(t) ? t : 0;
+  }
+
+  function entryTimestamp(entry) {
+    return tsOf(entry.updatedAt || entry.endIso || entry.startIso);
+  }
+
+  function pruneOldDeletions(deletedMap) {
+    const cutoff = Date.now() - 180 * 24 * 60 * 60 * 1000;
+    const cleaned = {};
+    Object.entries(deletedMap || {}).forEach(([id, iso]) => {
+      if (tsOf(iso) >= cutoff) cleaned[id] = iso;
+    });
+    return cleaned;
+  }
+
+  function buildCloudPayload() {
+    return {
+      version: 2,
+      updatedAt: new Date().toISOString(),
+      entries: state.entries,
+      deletedIds: pruneOldDeletions(state.syncMeta.deletedIds),
+      locations: state.locations,
+      locationsUpdatedAt: state.syncMeta.locationsUpdatedAt || '',
+      activeShift: state.activeShift,
+      activeShiftClearedAt: state.syncMeta.activeShiftClearedAt || ''
+    };
+  }
+
+  /**
+   * Fusiona los datos remotos de GitHub con los locales sin perder cambios ni resucitar borrados.
+   * Devuelve true si el resultado fusionado difiere del remoto (hay que subir cambios locales).
+   */
+  function mergeRemoteIntoLocal(remote) {
+    if (!remote || typeof remote !== 'object') return true;
+
+    const remoteEntries = Array.isArray(remote.entries) ? remote.entries : [];
+    const remoteDeleted = remote.deletedIds && typeof remote.deletedIds === 'object' ? remote.deletedIds : {};
+
+    // 1. Fusionar mapa de borrados (conservar fecha más reciente)
+    const mergedDeleted = pruneOldDeletions({ ...state.syncMeta.deletedIds });
+    Object.entries(remoteDeleted).forEach(([id, iso]) => {
+      if (tsOf(iso) > tsOf(mergedDeleted[id])) {
+        mergedDeleted[id] = iso;
+      }
+    });
+
+    // 2. Fusionar turnos por ID (gana el updatedAt más reciente; borrados ganan si son posteriores)
+    const byId = new Map();
+    const considerEntry = (entry) => {
+      if (!entry || !entry.id) return;
+      const prev = byId.get(entry.id);
+      if (!prev || entryTimestamp(entry) > entryTimestamp(prev)) {
+        byId.set(entry.id, entry);
+      }
+    };
+    state.entries.forEach(considerEntry);
+    remoteEntries.forEach(considerEntry);
+
+    const mergedEntries = [];
+    byId.forEach((entry, id) => {
+      const delTs = tsOf(mergedDeleted[id]);
+      if (delTs && delTs >= entryTimestamp(entry)) return;
+      mergedEntries.push(entry);
+    });
+    mergedEntries.sort((a, b) => new Date(b.startIso) - new Date(a.startIso));
+
+    // 3. Fusionar ubicaciones
+    const localLocTs = tsOf(state.syncMeta.locationsUpdatedAt);
+    const remoteLocTs = tsOf(remote.locationsUpdatedAt);
+    let mergedLocations = [...state.locations];
+    let mergedLocUpdatedAt = state.syncMeta.locationsUpdatedAt;
+
+    if (Array.isArray(remote.locations)) {
+      if (remoteLocTs > localLocTs) {
+        mergedLocations = [...remote.locations];
+        mergedLocUpdatedAt = remote.locationsUpdatedAt;
+      } else if (localLocTs === 0 && remote.locations.length > 0) {
+        // Dispositivo nuevo sin modificaciones locales: adopta lista remota
+        mergedLocations = [...remote.locations];
+        mergedLocUpdatedAt = remote.locationsUpdatedAt || new Date().toISOString();
+      } else if (remoteLocTs === localLocTs) {
+        const seen = new Set(mergedLocations.map((l) => l.toLowerCase()));
+        remote.locations.forEach((l) => {
+          if (!seen.has(l.toLowerCase())) {
+            mergedLocations.push(l);
+            seen.add(l.toLowerCase());
+          }
+        });
+      }
+    }
+
+    // 4. Fusionar turno activo en vivo
+    const localActive = state.activeShift;
+    const remoteActive = remote.activeShift || null;
+    const localActiveTs = localActive ? tsOf(localActive.updatedAt || localActive.startIso) : 0;
+    const remoteActiveTs = remoteActive ? tsOf(remoteActive.updatedAt || remoteActive.startIso) : 0;
+    const maxClearedTs = Math.max(
+      tsOf(state.syncMeta.activeShiftClearedAt),
+      tsOf(remote.activeShiftClearedAt)
+    );
+    const maxActiveTs = Math.max(localActiveTs, remoteActiveTs);
+
+    let mergedActive = null;
+    if (maxActiveTs > maxClearedTs) {
+      mergedActive = localActiveTs >= remoteActiveTs ? localActive : remoteActive;
+    }
+    const mergedClearedAt = maxClearedTs ? new Date(maxClearedTs).toISOString() : '';
+
+    // Aplicar estado fusionado localmente
+    state.entries = mergedEntries;
+    state.locations = mergedLocations;
+    state.activeShift = mergedActive;
+    state.syncMeta.deletedIds = mergedDeleted;
+    state.syncMeta.locationsUpdatedAt = mergedLocUpdatedAt;
+    state.syncMeta.activeShiftClearedAt = mergedClearedAt;
+
+    saveEntries();
+    saveLocations(false);
+    saveActiveShift();
+    saveSyncMeta();
+
+    // Comprobar si la fusión contiene novedades que todavía no están en remoto
+    const remoteCore = JSON.stringify({
+      entries: [...remoteEntries].sort((a, b) => new Date(b.startIso) - new Date(a.startIso)),
+      locations: Array.isArray(remote.locations) ? remote.locations : [],
+      activeShift: remoteActive
+    });
+    const mergedCore = JSON.stringify({
+      entries: mergedEntries,
+      locations: mergedLocations,
+      activeShift: mergedActive
+    });
+    return remoteCore !== mergedCore;
+  }
+
+  function renderSyncUI() {
+    const configured = isSyncConfigured();
+    el.syncCard.classList.toggle('connected', configured);
+    el.syncNowBtn.classList.toggle('hidden', !configured);
+    el.syncDisconnectBtn.classList.toggle('hidden', !configured);
+
+    if (configured) {
+      if (!el.syncOwnerInput.value) el.syncOwnerInput.value = state.syncConfig.owner;
+      if (!el.syncRepoInput.value) el.syncRepoInput.value = state.syncConfig.repo;
+      if (!el.syncTokenInput.value) el.syncTokenInput.value = state.syncConfig.token;
+    } else {
+      if (!el.syncOwnerInput.value) el.syncOwnerInput.value = DEFAULT_SYNC_OWNER;
+      if (!el.syncRepoInput.value) el.syncRepoInput.value = DEFAULT_SYNC_REPO;
+    }
+
+    el.topbarSyncBtn.className = 'sync-pill';
+
+    if (!configured) {
+      el.topbarSyncLabel.textContent = 'Local';
+      el.syncStatusBadge.textContent = 'Solo local';
+      el.syncStatusBadge.className = 'badge';
+      el.syncStatusDetail.innerHTML =
+        'Conecta un repositorio <strong>privado</strong> de GitHub para sincronizar automáticamente tus turnos y ubicaciones entre el PC y el iPhone. Tu token solo se guarda en este dispositivo.';
+      return;
+    }
+
+    const lastTime = state.syncConfig.lastSyncedAt
+      ? new Date(state.syncConfig.lastSyncedAt).toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })
+      : '';
+
+    if (state.syncStatus === 'syncing') {
+      el.topbarSyncBtn.classList.add('syncing');
+      el.topbarSyncLabel.textContent = 'Sincronizando...';
+      el.syncStatusBadge.textContent = 'Sincronizando...';
+      el.syncStatusBadge.className = 'badge badge-info';
+      el.syncStatusDetail.textContent = `Conectando con ${state.syncConfig.owner}/${state.syncConfig.repo}...`;
+    } else if (state.syncStatus === 'error') {
+      el.topbarSyncBtn.classList.add('error');
+      el.topbarSyncLabel.textContent = 'Error sync';
+      el.syncStatusBadge.textContent = 'Error de conexión';
+      el.syncStatusBadge.className = 'badge';
+      el.syncStatusDetail.textContent = state.syncErrorMessage || 'No se pudo sincronizar con GitHub.';
+    } else if (state.syncStatus === 'pending') {
+      el.topbarSyncBtn.classList.add('pending');
+      el.topbarSyncLabel.textContent = 'Pendiente';
+      el.syncStatusBadge.textContent = 'Pendiente de red';
+      el.syncStatusBadge.className = 'badge badge-night';
+      el.syncStatusDetail.textContent =
+        'Hay cambios guardados en local. Se subirán automáticamente en cuanto haya conexión.';
+    } else {
+      el.topbarSyncBtn.classList.add('synced');
+      el.topbarSyncLabel.textContent = 'Nube';
+      el.syncStatusBadge.textContent = lastTime ? `Sincronizado · ${lastTime}` : 'Conectada';
+      el.syncStatusBadge.className = 'badge badge-running';
+      el.syncStatusDetail.textContent = `Sincronizado con el repositorio privado ${state.syncConfig.owner}/${state.syncConfig.repo}${lastTime ? ` (última vez a las ${lastTime})` : ''}.`;
+    }
+  }
+
+  function scheduleCloudSync(delayMs = 350) {
+    if (!isSyncConfigured()) return;
+    state.syncMeta.pendingPush = true;
+    saveSyncMeta();
+    if (!navigator.onLine) {
+      state.syncStatus = 'pending';
+      renderSyncUI();
+      return;
+    }
+    clearTimeout(state.syncDebounceTimer);
+    state.syncDebounceTimer = setTimeout(() => {
+      syncWithGitHub({ pushIfLocalChanges: true, silent: true });
+    }, delayMs);
+  }
+
+  async function githubApiFetch(path, options = {}) {
+    const cfg = state.syncConfig;
+    const url = `https://api.github.com${path}`;
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${cfg.token}`,
+      ...(options.body ? { 'Content-Type': 'application/json' } : {})
+    };
+    return fetch(url, {
+      method: options.method || 'GET',
+      cache: 'no-store',
+      headers,
+      body: options.body
+    });
+  }
+
+  function humanizeGitHubError(status, fallback) {
+    if (status === 401) return 'Token inválido o caducado. Revísalo en Sitios y Datos.';
+    if (status === 403) return 'El token no tiene permisos de escritura sobre ese repositorio.';
+    if (status === 404) return 'Repositorio no encontrado. Asegúrate de crearlo antes en GitHub.';
+    if (status === 422) return 'No se pudo guardar el archivo en GitHub (error 422).';
+    return fallback || `Error de GitHub (HTTP ${status}).`;
+  }
+
+  async function syncWithGitHub({ pushIfLocalChanges = false, silent = false, verifyPrivate = false } = {}) {
+    if (!isSyncConfigured()) return false;
+
+    if (!navigator.onLine) {
+      state.syncStatus = 'pending';
+      renderSyncUI();
+      if (!silent) showToast('Sin conexión · Guardado en local');
+      return false;
+    }
+
+    if (state.syncInFlight) {
+      state.syncQueued = true;
+      return false;
+    }
+
+    state.syncInFlight = true;
+    state.syncStatus = 'syncing';
+    state.syncErrorMessage = '';
+    renderSyncUI();
+
+    const cfg = state.syncConfig;
+    const owner = encodeURIComponent(cfg.owner);
+    const repo = encodeURIComponent(cfg.repo);
+    const contentsPath = `/repos/${owner}/${repo}/contents/${GITHUB_DATA_FILE}`;
+
+    try {
+      // 1. Si se pide verificar (al conectar), comprobar que existe y es PRIVADO
+      if (verifyPrivate) {
+        const repoRes = await githubApiFetch(`/repos/${owner}/${repo}`);
+        if (!repoRes.ok) {
+          throw new Error(humanizeGitHubError(repoRes.status));
+        }
+        const repoInfo = await repoRes.json();
+        if (!repoInfo.private) {
+          throw new Error(
+            `El repositorio "${cfg.repo}" es PÚBLICO. Por privacidad, crea uno PRIVADO (ej. control-horario-datos) para guardar tus horarios.`
+          );
+        }
+      }
+
+      // 2. Ejecutar pull -> merge -> push (con 1 reintento automático si hay conflicto 409)
+      for (let attempt = 0; attempt < 2; attempt++) {
+        let remoteSha = null;
+        let shouldPush = pushIfLocalChanges || state.syncMeta.pendingPush;
+
+        const getRes = await githubApiFetch(contentsPath);
+        if (getRes.status === 200) {
+          const fileObj = await getRes.json();
+          remoteSha = fileObj.sha || null;
+          if (fileObj.content) {
+            const decoded = base64ToUtf8(fileObj.content);
+            const remoteData = JSON.parse(decoded);
+            const hasLocalDiff = mergeRemoteIntoLocal(remoteData);
+            if (hasLocalDiff) shouldPush = true;
+          }
+        } else if (getRes.status === 404) {
+          // Archivo o rama aún no creados en el repo privado
+          remoteSha = null;
+          shouldPush = true;
+        } else {
+          throw new Error(humanizeGitHubError(getRes.status));
+        }
+
+        if (shouldPush) {
+          const payload = buildCloudPayload();
+          const jsonText = JSON.stringify(payload, null, 2);
+          const putBody = {
+            message: `Sync horario ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`,
+            content: utf8ToBase64(jsonText)
+          };
+          if (remoteSha) putBody.sha = remoteSha;
+
+          const putRes = await githubApiFetch(contentsPath, {
+            method: 'PUT',
+            body: JSON.stringify(putBody)
+          });
+
+          if (putRes.status === 409 && attempt === 0) {
+            // Otro dispositivo subió justo a la vez: reintentar fusionando de nuevo
+            continue;
+          }
+
+          if (!putRes.ok) {
+            throw new Error(humanizeGitHubError(putRes.status));
+          }
+
+          const putData = await putRes.json();
+          cfg.lastSha = putData?.content?.sha || remoteSha;
+        } else {
+          cfg.lastSha = remoteSha;
+        }
+
+        break;
+      }
+
+      cfg.lastSyncedAt = new Date().toISOString();
+      state.syncMeta.pendingPush = false;
+      state.syncStatus = 'synced';
+      state.lastAutoPullMs = Date.now();
+      saveSyncConfig();
+      saveSyncMeta();
+
+      // Refrescar toda la interfaz con los datos sincronizados
+      renderLiveCard();
+      renderAllLocationUI();
+      renderRecentEntries();
+      renderHistory();
+      renderSyncUI();
+
+      if (!silent) showToast('Sincronizado con GitHub ☁️');
+      return true;
+    } catch (err) {
+      const msg = err?.message || 'Error de conexión con GitHub';
+      state.syncErrorMessage = msg;
+      state.syncStatus = navigator.onLine ? 'error' : 'pending';
+      renderSyncUI();
+      if (!silent) showToast(msg);
+      return false;
+    } finally {
+      state.syncInFlight = false;
+      if (state.syncQueued) {
+        state.syncQueued = false;
+        syncWithGitHub({ pushIfLocalChanges: state.syncMeta.pendingPush, silent: true });
+      }
+    }
+  }
+
+  async function handleSyncConfigSubmit(e) {
+    e.preventDefault();
+    const owner = el.syncOwnerInput.value.trim();
+    const repo = el.syncRepoInput.value.trim();
+    const token = el.syncTokenInput.value.trim();
+
+    if (!owner || !repo || !token) {
+      showToast('Rellena usuario, repositorio privado y token');
+      return;
+    }
+
+    const previous = state.syncConfig;
+    state.syncConfig = {
+      owner,
+      repo,
+      token,
+      lastSha: previous?.repo === repo && previous?.owner === owner ? previous.lastSha : null,
+      lastSyncedAt: previous?.lastSyncedAt || ''
+    };
+    saveSyncConfig();
+
+    const ok = await syncWithGitHub({
+      pushIfLocalChanges: state.entries.length > 0 || Boolean(state.activeShift),
+      silent: false,
+      verifyPrivate: true
+    });
+
+    if (!ok && state.syncErrorMessage.includes('PÚBLICO')) {
+      // Revertir si intentó usar un repo público
+      state.syncConfig = previous || null;
+      saveSyncConfig();
+      state.syncStatus = isSyncConfigured() ? 'synced' : 'local';
+      renderSyncUI();
+    }
+  }
+
+  function handleSyncDisconnect() {
+    if (!confirm('¿Desconectar este dispositivo de GitHub? Tus datos locales y los de GitHub se conservan intactos.')) {
+      return;
+    }
+    state.syncConfig = null;
+    state.syncStatus = 'local';
+    state.syncErrorMessage = '';
+    saveSyncConfig();
+    el.syncTokenInput.value = '';
+    renderSyncUI();
+    showToast('Sincronización desconectada en este dispositivo');
+  }
+
   // ==================== EVENTOS E INICIO ====================
   function bindEvents() {
     // Navegación
@@ -1082,10 +1627,41 @@
     });
     el.goToHistoryBtn.addEventListener('click', () => switchView('history'));
 
-    // Tema
+    // Tema y botón de sincronización en cabecera
     el.themeToggleBtn.addEventListener('click', () => {
       const current = document.documentElement.getAttribute('data-theme');
       applyTheme(current === 'dark' ? 'light' : 'dark');
+    });
+
+    el.topbarSyncBtn.addEventListener('click', () => {
+      if (isSyncConfigured()) {
+        syncWithGitHub({ pushIfLocalChanges: state.syncMeta.pendingPush, silent: false });
+      } else {
+        switchView('settings');
+      }
+    });
+
+    // Configuración de sincronización GitHub
+    el.syncConfigForm.addEventListener('submit', handleSyncConfigSubmit);
+    el.syncNowBtn.addEventListener('click', () => {
+      syncWithGitHub({ pushIfLocalChanges: state.syncMeta.pendingPush, silent: false });
+    });
+    el.syncDisconnectBtn.addEventListener('click', handleSyncDisconnect);
+
+    // Sincronización automática al recuperar red o volver a abrir la app
+    window.addEventListener('online', () => {
+      if (isSyncConfigured()) {
+        syncWithGitHub({ pushIfLocalChanges: state.syncMeta.pendingPush, silent: true });
+      }
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && isSyncConfigured()) {
+        const elapsed = Date.now() - state.lastAutoPullMs;
+        if (state.syncMeta.pendingPush || elapsed > 15000) {
+          syncWithGitHub({ pushIfLocalChanges: state.syncMeta.pendingPush, silent: true });
+        }
+      }
     });
 
     // Fichaje en vivo
@@ -1094,13 +1670,13 @@
     el.cancelShiftBtn.addEventListener('click', cancelLiveShift);
 
     el.liveLocationInput.addEventListener('input', () => {
-      syncLiveMetadata();
-      renderLocationChips(el.liveLocationChips, el.liveLocationInput, el.liveSaveLocBtn, syncLiveMetadata);
+      syncLiveMetadata(1500);
+      renderLocationChips(el.liveLocationChips, el.liveLocationInput, el.liveSaveLocBtn, () => syncLiveMetadata(350));
     });
     el.liveSaveLocBtn.addEventListener('click', () => {
       addLocationIfNew(el.liveLocationInput.value);
     });
-    el.liveNotesInput.addEventListener('input', syncLiveMetadata);
+    el.liveNotesInput.addEventListener('input', () => syncLiveMetadata(1500));
     el.liveStartAdjustInput.addEventListener('change', () => {
       if (!state.activeShift || !el.liveStartAdjustInput.value) return;
       const adjusted = new Date(el.liveStartAdjustInput.value);
@@ -1110,8 +1686,10 @@
         return;
       }
       state.activeShift.startIso = adjusted.toISOString();
+      state.activeShift.updatedAt = new Date().toISOString();
       saveActiveShift();
       renderLiveCard();
+      scheduleCloudSync(250);
       showToast('Hora de entrada ajustada');
     });
 
@@ -1197,11 +1775,17 @@
         return;
       }
       if (!confirm(`¿Seguro que quieres borrar TODOS los ${state.entries.length} turnos guardados?`)) return;
+      const nowIso = new Date().toISOString();
+      state.entries.forEach((entry) => {
+        if (entry.id) state.syncMeta.deletedIds[entry.id] = nowIso;
+      });
       state.entries = [];
+      saveSyncMeta();
       saveEntries();
       renderRecentEntries();
       renderHistory();
       renderFilterLocationOptions();
+      scheduleCloudSync(250);
       showToast('Todos los turnos han sido borrados');
     });
 
@@ -1242,7 +1826,12 @@
     renderLiveCard();
     renderAllLocationUI();
     renderRecentEntries();
+    renderSyncUI();
     registerServiceWorker();
+
+    if (isSyncConfigured()) {
+      syncWithGitHub({ pushIfLocalChanges: state.syncMeta.pendingPush, silent: true });
+    }
   }
 
   init();

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'control-horario-v1';
+const CACHE_NAME = 'control-horario-v2';
 const ASSETS = [
   './',
   './index.html',
@@ -32,6 +32,8 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+  // No interceptar llamadas a APIs externas (como api.github.com)
+  if (new URL(event.request.url).origin !== self.location.origin) return;
 
   event.respondWith(
     caches.match(event.request).then((cached) => {
