@@ -1160,24 +1160,52 @@
         if (!Array.isArray(data.entries)) {
           throw new Error('Formato no válido');
         }
-        if (!confirm(`Se restaurarán ${data.entries.length} turnos. ¿Reemplazar los datos actuales?`)) {
+        const msg = state.entries.length > 0
+          ? `Se importarán ${data.entries.length} turnos y se fusionarán con tus ${state.entries.length} turnos actuales (sin borrar nada). ¿Continuar?`
+          : `Se importarán ${data.entries.length} turnos desde la copia de seguridad. ¿Continuar?`;
+        if (!confirm(msg)) {
           return;
         }
+
         const nowIso = new Date().toISOString();
-        state.entries = data.entries.map((entry) => ({
-          ...entry,
-          updatedAt: entry.updatedAt || nowIso
-        }));
+        const byId = new Map();
+        state.entries.forEach((entry) => {
+          if (entry && entry.id) byId.set(entry.id, entry);
+        });
+
+        let addedCount = 0;
+        data.entries.forEach((entry) => {
+          if (!entry || !entry.startIso || !entry.endIso) return;
+          const id = entry.id || generateId();
+          if (!byId.has(id)) {
+            byId.set(id, { ...entry, id, updatedAt: entry.updatedAt || nowIso });
+            // Si ese ID estaba en deletedIds, quitarlo para permitir re-importarlo
+            delete state.syncMeta.deletedIds[id];
+            addedCount++;
+          }
+        });
+
+        state.entries = Array.from(byId.values());
+
         if (Array.isArray(data.locations)) {
-          state.locations = data.locations;
+          const seen = new Set(state.locations.map((l) => l.toLowerCase()));
+          data.locations.forEach((loc) => {
+            const clean = String(loc || '').trim();
+            if (clean && !seen.has(clean.toLowerCase())) {
+              state.locations.push(clean);
+              seen.add(clean.toLowerCase());
+            }
+          });
         }
+
+        saveSyncMeta();
         saveEntries();
         saveLocations(true);
         renderAllLocationUI();
         renderRecentEntries();
         renderHistory();
         scheduleCloudSync(250);
-        showToast(`Restaurados ${state.entries.length} turnos`);
+        showToast(addedCount > 0 ? `Fusionados ${addedCount} turnos nuevos` : 'No había turnos nuevos que añadir');
       } catch {
         showToast('El archivo no es una copia válida');
       } finally {
